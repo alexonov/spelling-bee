@@ -2,7 +2,7 @@
     "name": "Spelling Bee",
     "short_name": "Spelling Bee",
     "description": "A word puzzle game where you make words from a set of letters",
-    "start_url": "/",
+    "start_url": "./",
     "display": "standalone",
     "background_color": "#f0f0f0",
     "theme_color": "#f0f0f0",
@@ -13,6 +13,11 @@
             "sizes": "512x512",
             "type": "image/svg+xml",
             "purpose": "any"
+        },
+        {
+            "src": "icon-180.png",
+            "sizes": "180x180",
+            "type": "image/png"
         }
     ]
 }

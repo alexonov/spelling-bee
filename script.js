@@ -1,16 +1,29 @@
-// Game configuration
+// Ranks as a share of the day's points; Queen Bee = as many points as all common words give
 const RANKS = {
-    BEGINNER: 0,
-    GOOD_START: 6,
-    MOVING_UP: 14,
-    GOOD: 22,
-    SOLID: 42,
-    NICE: 70,
-    GREAT: 112,
-    AMAZING: 140,
-    GENIUS: 195,
-    QUEEN_BEE: 279
+    'BEGINNER': 0,
+    'GOOD START': 0.02,
+    'MOVING UP': 0.05,
+    'GOOD': 0.08,
+    'SOLID': 0.15,
+    'NICE': 0.25,
+    'GREAT': 0.4,
+    'AMAZING': 0.5,
+    'GENIUS': 0.7,
+    'QUEEN BEE': 1
 };
+
+// Calendar day on this device, `offset` days from today: { key: '2026-12-30', number: days since 1970 }
+function calendarDay(offset = 0) {
+    const now = new Date();
+    const utc = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + offset));
+    return { key: utc.toISOString().slice(0, 10), number: utc.getTime() / 86400000 };
+}
+
+const isPangram = word => new Set(word).size === 7;
+
+function wordPoints(word) {
+    return (word.length === 4 ? 1 : word.length) + (isPangram(word) ? 7 : 0);
+}
 
 class SpellingBee {
     constructor() {
@@ -21,6 +34,11 @@ class SpellingBee {
         this.score = 0;
         this.currentWord = '';
         this.dictionary = new Set();
+        this.common = [];
+        this.puzzles = [];
+        this.answers = [];
+        this.total = 0;
+        this.day = calendarDay();
         this.theme = localStorage.getItem('theme') || 'light';
         this.stats = this.loadStats();
 
@@ -46,6 +64,7 @@ class SpellingBee {
         document.getElementById('share-btn').addEventListener('click', () => this.shareProgress());
         document.getElementById('how-to-play').addEventListener('click', () => this.showRules());
         document.getElementById('words-btn').addEventListener('click', () => this.toggleFoundWords());
+        document.getElementById('yesterday-btn').addEventListener('click', () => this.showYesterday());
         document.getElementById('stats-btn').addEventListener('click', () => this.showStats());
         document.querySelector('.close-words').addEventListener('click', () => this.toggleMobileWords());
         document.getElementById('theme-toggle').addEventListener('click', () => this.toggleTheme());
@@ -85,6 +104,8 @@ class SpellingBee {
         // Keyboard handlers
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
+                // A focused game button would also be pressed
+                if (e.target.closest('.button-container')) e.preventDefault();
                 this.submitWord();
             } else if (e.key === 'Backspace') {
                 this.deleteLetter();
@@ -96,92 +117,63 @@ class SpellingBee {
             }
         });
 
-        // Initialize game
-        this.loadDictionary().then(() => {
-            // Check if already played today
-            const today = new Date().toISOString().split('T')[0];
-            const lastPlayed = localStorage.getItem('lastPlayed');
+        // The page can stay open overnight on a phone: start the new day's puzzle
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && calendarDay().key !== this.day.key) location.reload();
+        });
 
-            if (lastPlayed === today) {
-                this.loadGameState();
-            } else {
-                this.initializeGame();
-            }
+        // Initialize game
+        this.loadWords().then(() => this.startDay()).catch(error => {
+            console.error('Error loading words:', error);
+            this.showModalHtml('<p>The word list did not load. Check the connection and open the game again.</p>');
         });
     }
 
-    async loadDictionary() {
-        try {
-            const response = await fetch('https://raw.githubusercontent.com/alexonov/spelling-bee/main/enable1.txt');
-            const text = await response.text();
-            const words = text.split(/\r?\n/);
-            for (const word of words) {
-                const cleanWord = word.trim().toUpperCase();
-                if (cleanWord.length > 0) {
-                    this.dictionary.add(cleanWord);
-                }
-            }
-            console.log('Dictionary loaded with', this.dictionary.size, 'words');
-        } catch (error) {
-            console.error('Error loading dictionary:', error);
-            this.dictionary = new Set();
+    async loadWords() {
+        const load = async file => {
+            const response = await fetch(file);
+            if (!response.ok) throw new Error(`${file}: ${response.status}`);
+            return (await response.text()).split(/\r?\n/).map(w => w.trim().toUpperCase()).filter(Boolean);
+        };
+        const [all, common, puzzles] = await Promise.all(['enable1.txt', 'common.txt', 'puzzles.txt'].map(load));
+        this.dictionary = new Set(all);
+        this.common = common;
+        this.puzzles = puzzles;
+    }
+
+    // Letters (center first) and expected answers of a day
+    puzzleOf(day) {
+        const letters = this.puzzles[day.number % this.puzzles.length];
+        const answers = this.common.filter(w => w.includes(letters[0]) && [...w].every(c => letters.includes(c)));
+        return { letters, answers };
+    }
+
+    startDay() {
+        const { letters, answers } = this.puzzleOf(this.day);
+        this.centerLetter = letters[0];
+        this.letters = [...letters.slice(1)];
+        this.answers = answers;
+        this.total = answers.reduce((sum, word) => sum + wordPoints(word), 0);
+        this.displayLetters();
+
+        const state = JSON.parse(localStorage.getItem('spellingBeeState') || 'null');
+        if (!state) return;
+        if (state.puzzle === letters && state.date === this.day.key) {
+            [...state.foundWords].sort().forEach(word => {
+                this.foundWords.add(word);
+                this.score += wordPoints(word);
+                this.displayWord(word);
+            });
+            this.scoreDisplay.textContent = this.score;
+            this.updateRank();
+        } else if (state.puzzle && state.date !== this.day.key) {
+            localStorage.setItem('spellingBeePrevious', JSON.stringify(state));
         }
     }
 
     toggleMobileWords() {
         this.mobileOverlay.classList.toggle('show');
         document.body.style.overflow = this.mobileOverlay.classList.contains('show') ? 'hidden' : '';
-    }
-
-    initializeGame() {
-        // Generate today's letters based on date
-        const today = new Date().toISOString().split('T')[0];
-        const seed = this.hashCode(today);
-        this.letters = this.generateLetters(seed);
-        this.centerLetter = this.letters[0];
-        this.letters = this.letters.slice(1);
-
-        // Display letters
-        this.displayLetters();
-        this.saveGameState();
-    }
-
-    hashCode(str) {
-        let hash = 0;
-        for (let i = 0; i < str.length; i++) {
-            const char = str.charCodeAt(i);
-            hash = ((hash << 5) - hash) + char;
-            hash = hash & hash;
-        }
-        return Math.abs(hash);
-    }
-
-    generateLetters(seed) {
-        // Seeded random function
-        const random = () => {
-            seed = (seed * 9301 + 49297) % 233280;
-            return seed / 233280;
-        };
-
-        // Find all pangrams in the dictionary
-        const pangrams = Array.from(this.dictionary).filter(word => {
-            const uniqueLetters = new Set(word.split(''));
-            return uniqueLetters.size === 7;
-        });
-
-        // Select a random pangram using the seed
-        const selectedPangram = pangrams[Math.floor(random() * pangrams.length)];
-
-        // Get unique letters from the pangram
-        const letters = Array.from(new Set(selectedPangram.split('')));
-
-        // Fisher-Yates shuffle with seeded random
-        for (let i = letters.length - 1; i > 0; i--) {
-            const j = Math.floor(random() * (i + 1));
-            [letters[i], letters[j]] = [letters[j], letters[i]];
-        }
-
-        return letters;
     }
 
     toggleTheme() {
@@ -191,7 +183,6 @@ class SpellingBee {
     }
 
     displayLetters() {
-        const positions = ['top', 'top-right', 'bottom-right', 'bottom-left', 'top-left', 'center'];
         let letterIndex = 0;
 
         this.cells.forEach(cell => {
@@ -244,24 +235,24 @@ class SpellingBee {
         };
 
         if (word.length < 4) {
-            clearAndShowMessage('Words must be at least 4 letters long');
+            clearAndShowMessage('Too short');
             return;
         }
 
         if (!word.includes(this.centerLetter)) {
-            clearAndShowMessage('Word must contain center letter');
+            clearAndShowMessage(`Needs the letter ${this.centerLetter}`);
             return;
         }
 
         if (this.foundWords.has(word)) {
-            clearAndShowMessage('Word already found');
+            clearAndShowMessage('Already found');
             return;
         }
 
         // Check if word only contains valid letters
         const validLetters = new Set([...this.letters, this.centerLetter]);
         if (![...word].every(letter => validLetters.has(letter))) {
-            clearAndShowMessage('Invalid letters used');
+            clearAndShowMessage('Letter not in the puzzle');
             return;
         }
 
@@ -272,8 +263,8 @@ class SpellingBee {
 
         // Word is valid
         this.foundWords.add(word);
-        this.updateScore(word);
         this.displayWord(word);
+        this.updateScore(word);
         this.currentWord = '';
         this.currentWordDisplay.textContent = '';
 
@@ -281,70 +272,33 @@ class SpellingBee {
     }
 
     updateScore(word) {
-        const previousScore = this.score;
         const previousRank = this.rankDisplay.textContent;
-
-        // Calculate base points based on word length
-        let points = 0;
-        switch (word.length) {
-            case 4:
-                points = 1;
-                break;
-            default:
-                points = word.length; // 5 points for 5 letters, 6 for 6, etc.
-                break;
-        }
-
-        // Check for pangram (uses all 7 letters)
-        const uniqueLetters = new Set([...word]);
-        if (uniqueLetters.size === 7) {
-            points += 7; // Bonus points for pangram
-            this.showMessage(`🎉 Pangram! +${points} points (${points - 7} + 7 bonus)`, true);
-        } else if (word.length >= 7) {
-            this.showMessage(`Nice! +${points} points`, false);
-        }
-
+        const points = wordPoints(word);
         this.score += points;
         this.scoreDisplay.textContent = this.score;
-        this.updateRank(previousRank);
+        this.updateRank();
+
+        let message = isPangram(word) ? `Pangram! +${points}` : `+${points}`;
+        if (!this.answers.includes(word)) message += ' · rare word';
+        const rank = this.rankDisplay.textContent;
+        if (rank !== previousRank) message += ` · ${rank}!`;
+        this.showMessage(message, isPangram(word) || rank !== previousRank);
     }
 
-    updateRank(previousRank) {
-        let currentRank = 'BEGINNER';
-        let progress = 0;
-        const rankEntries = Object.entries(RANKS);
+    rankPoints() {
+        return Object.entries(RANKS).map(([rank, share]) => [rank, Math.round(this.total * share)]);
+    }
 
-        // Find current rank and calculate progress
-        for (let i = 0; i < rankEntries.length; i++) {
-            const [rank, threshold] = rankEntries[i];
-            const nextThreshold = rankEntries[i + 1]?.[1] || threshold;
+    updateRank() {
+        const ranks = this.rankPoints();
+        const index = ranks.findLastIndex(([, points]) => this.score >= points);
+        const [rank, from] = ranks[index];
+        const next = ranks[index + 1];
+        // Dots: way to the next rank
+        const progress = next ? Math.floor((this.score - from) / (next[1] - from) * 5) : 4;
 
-            if (this.score >= threshold) {
-                currentRank = rank.replace('_', ' ');
-                // Calculate progress to next rank (0-4)
-                if (i < rankEntries.length - 1) {
-                    const range = nextThreshold - threshold;
-                    const scoreInRange = this.score - threshold;
-                    progress = Math.min(4, Math.floor((scoreInRange / range) * 5));
-                } else {
-                    progress = 4; // Max progress if at highest rank
-                }
-            }
-        }
-
-        // Update rank display
-        this.rankDisplay.textContent = currentRank;
-
-        // Update progress dots
-        const dots = document.querySelectorAll('.dot');
-        dots.forEach((dot, index) => {
-            dot.classList.toggle('active', index <= progress);
-        });
-
-        // Show message if rank increased
-        if (currentRank !== previousRank && previousRank) {
-            this.showMessage(`🎉 New Rank: ${currentRank}!`, true);
-        }
+        this.rankDisplay.textContent = rank;
+        document.querySelectorAll('.dot').forEach((dot, i) => dot.classList.toggle('active', i <= progress));
     }
 
     toggleFoundWords() {
@@ -413,26 +367,26 @@ class SpellingBee {
 
         // Update word counts
         const count = this.foundWords.size;
-        document.getElementById('word-count').textContent = count;
+        document.getElementById('word-count').textContent = count === 1 ? '1 word' : `${count} words`;
         this.wordsCountDesktop.textContent = count;
 
         // Hide dropdown after word is added
         this.wordDropdown.classList.remove('show');
     }
 
-    showMessage(message, isPangram = false) {
-        const modal = document.getElementById('modal');
-        const modalText = document.getElementById('modal-text');
+    // Short note over the letters; never blocks the next tap
+    showMessage(message, highlight = false) {
+        const toast = document.getElementById('toast');
+        toast.textContent = message;
+        toast.classList.toggle('highlight', highlight);
+        toast.classList.add('show');
+        clearTimeout(this.toastTimer);
+        this.toastTimer = setTimeout(() => toast.classList.remove('show'), highlight ? 2500 : 1500);
+    }
 
-        modalText.textContent = message;
-        modalText.className = isPangram ? 'pangram' : '';
-
-        this.showModal(modal);
-
-        // Auto-hide after 2 seconds for game messages
-        if (!isPangram && message !== this.getRules()) {
-            setTimeout(() => this.hideModal(modal), 2000);
-        }
+    showModalHtml(html) {
+        document.getElementById('modal-text').innerHTML = html;
+        this.showModal(document.getElementById('modal'));
     }
 
     showModal(modal) {
@@ -494,23 +448,24 @@ class SpellingBee {
     }
 
     updateStats() {
-        const today = new Date().toISOString().split('T')[0];
+        const today = this.day.key;
         const currentRank = this.rankDisplay.textContent;
 
         // Update played count and last played date only if it's a new day
         if (this.stats.lastPlayed !== today) {
             this.stats.played++;
+            // Streak = days in a row with at least one word
+            this.stats.currentStreak = this.stats.lastPlayed === calendarDay(-1).key ? this.stats.currentStreak + 1 : 1;
+            this.stats.maxStreak = Math.max(this.stats.maxStreak, this.stats.currentStreak);
             this.stats.lastPlayed = today;
             this.stats.lastRank = null; // Reset last rank for new day
         }
 
         // Only update rank distribution if we've reached a higher rank
         if (currentRank !== this.stats.lastRank) {
-            // Get rank index from RANKS object
-            const rankEntries = Object.entries(RANKS);
-            const currentRankIndex = rankEntries.findIndex(([rank]) => rank.replace('_', ' ') === currentRank);
-            const lastRankIndex = this.stats.lastRank ?
-                rankEntries.findIndex(([rank]) => rank.replace('_', ' ') === this.stats.lastRank) : -1;
+            const ranks = Object.keys(RANKS);
+            const currentRankIndex = ranks.indexOf(currentRank);
+            const lastRankIndex = ranks.indexOf(this.stats.lastRank);
 
             // Only update if we've reached a higher rank
             if (currentRankIndex > lastRankIndex) {
@@ -522,11 +477,8 @@ class SpellingBee {
                 this.stats.rankDistribution[currentRank] = (this.stats.rankDistribution[currentRank] || 0) + 1;
                 this.stats.lastRank = currentRank;
 
-                // Update Queen Bee count and streak
                 if (currentRank === 'QUEEN BEE') {
                     this.stats.queenBees++;
-                    this.stats.currentStreak++;
-                    this.stats.maxStreak = Math.max(this.stats.maxStreak, this.stats.currentStreak);
                 }
             }
         }
@@ -543,7 +495,8 @@ class SpellingBee {
             this.stats.played > 0
                 ? Math.round((this.stats.queenBees / this.stats.played) * 100) + '%'
                 : '0%';
-        document.getElementById('stats-current-streak').textContent = this.stats.currentStreak;
+        document.getElementById('stats-current-streak').textContent =
+            [this.day.key, calendarDay(-1).key].includes(this.stats.lastPlayed) ? this.stats.currentStreak : 0;
         document.getElementById('stats-max-streak').textContent = this.stats.maxStreak;
 
         // Update rank distribution chart
@@ -580,36 +533,37 @@ class SpellingBee {
         this.showModal(statsModal);
     }
 
-    getRules() {
-        return `
-            Rules:
-            • Each word must contain the center letter
-            • Words must be 4 letters or longer
-            • Letters can be reused
-
-            Scoring:
-            • 4-letter words: 1 point each
-            • 5-letter words: 5 points each
-            • 6-letter words: 6 points each
-            • 7-letter words: 7 points each
-            • Pangrams (using all 7 letters): +7 bonus points
-
-            Ranks:
-            • Beginner: 0
-            • Good Start: 6
-            • Moving Up: 14
-            • Good: 22
-            • Solid: 42
-            • Nice: 70
-            • Great: 112
-            • Amazing: 140
-            • Genius: 195
-            • Queen Bee: 279
-        `;
+    showRules() {
+        const current = this.rankDisplay.textContent;
+        const rows = this.rankPoints().map(([rank, points]) =>
+            `<tr${rank === current ? ' class="current"' : ''}><td>${rank}</td><td>${points}</td></tr>`).join('');
+        this.showModalHtml(`
+            <h2>How to play</h2>
+            <ul>
+                <li>Make words of 4 letters or more. Letters can repeat.</li>
+                <li>Every word needs the yellow letter.</li>
+                <li>4 letters = 1 point. Longer words = 1 point per letter.</li>
+                <li>A pangram uses all 7 letters: +7 points. There is at least one.</li>
+                <li>Rare words count too, but you do not need them.</li>
+            </ul>
+            <h3>Points for each rank today</h3>
+            <table class="ranks">${rows}</table>`);
     }
 
-    showRules() {
-        this.showMessage(this.getRules());
+    showYesterday() {
+        if (!this.puzzles.length) return;
+        const day = calendarDay(-1);
+        const { letters, answers } = this.puzzleOf(day);
+        const saved = JSON.parse(localStorage.getItem('spellingBeePrevious') || 'null');
+        const found = new Set(saved && saved.date === day.key && saved.puzzle === letters ? saved.foundWords : []);
+        const words = [...new Set([...answers, ...found])].sort();
+        const items = words.map(w =>
+            `<li class="${found.has(w) ? 'found' : ''} ${isPangram(w) ? 'pangram' : ''}">${w}</li>`).join('');
+        this.showModalHtml(`
+            <h2>Yesterday</h2>
+            <p class="yesterday-letters"><b>${letters[0]}</b> ${[...letters.slice(1)].join(' ')}</p>
+            <p>You found ${found.size} of ${words.length} words.</p>
+            <ul class="answers">${items}</ul>`);
     }
 
     shareProgress() {
@@ -632,59 +586,12 @@ Found ${this.foundWords.size} words`;
     }
 
     saveGameState() {
-        const today = new Date().toISOString().split('T')[0];
-        const gameState = {
-            date: today,
-            score: this.score,
-            foundWords: Array.from(this.foundWords),
-            letters: this.letters,
-            centerLetter: this.centerLetter,
-            theme: this.theme
-        };
-        localStorage.setItem('spellingBeeState', JSON.stringify(gameState));
-        localStorage.setItem('lastPlayed', today);
+        localStorage.setItem('spellingBeeState', JSON.stringify({
+            date: this.day.key,
+            puzzle: this.puzzleOf(this.day).letters,
+            foundWords: [...this.foundWords]
+        }));
         this.updateStats();
-    }
-
-    loadGameState() {
-        const savedState = localStorage.getItem('spellingBeeState');
-        if (savedState) {
-            const state = JSON.parse(savedState);
-            this.score = state.score;
-            this.foundWords = new Set(state.foundWords);
-            this.letters = state.letters;
-            this.centerLetter = state.centerLetter;
-            this.theme = state.theme || 'light';
-
-            // Update UI
-            this.scoreDisplay.textContent = this.score;
-            document.documentElement.setAttribute('data-theme', this.theme);
-            this.updateRank();
-            this.displayLetters();
-
-            // Clear existing words
-            this.wordsList.innerHTML = '';
-            this.mobileWordsList.innerHTML = '';
-            document.getElementById('word-count').textContent = '0';
-            this.wordsCountDesktop.textContent = '0';
-
-            // Add words in alphabetical order
-            const sortedWords = Array.from(this.foundWords).sort();
-            sortedWords.forEach(word => this.displayWord(word));
-        }
-    }
-
-    clearGameState() {
-        this.score = 0;
-        this.foundWords = new Set();
-        this.scoreDisplay.textContent = '0';
-        this.updateRank();
-        this.wordsList.innerHTML = '';
-        this.mobileWordsList.innerHTML = '';
-        document.getElementById('word-count').textContent = '0';
-        this.wordsCountDesktop.textContent = '0';
-        localStorage.removeItem('spellingBeeState');
-        localStorage.removeItem('lastPlayed');
     }
 }
 

@@ -9,6 +9,7 @@
     <meta name="theme-color" content="#f0f0f0">
     <link rel="manifest" href="manifest.json">
 
+    <link rel="apple-touch-icon" href="icon-180.png">
     <title>Spelling Bee</title>
     <link rel="stylesheet" href="styles.css">
 </head>
@@ -64,7 +65,7 @@
                 </div>
             </div>
             <button id="words-btn" class="mobile-only">
-                <span id="word-count">0</span> words
+                <span id="word-count">0 words</span>
             </button>
         </header>
 
@@ -78,6 +79,8 @@
                 </div>
             </div>
 
+            <div id="toast" role="status"></div>
+
             <div class="hive">
                 <div class="cell" data-position="top"></div>
                 <div class="cell" data-position="top-right"></div>
@@ -87,6 +90,8 @@
                 <div class="cell" data-position="bottom-left"></div>
                 <div class="cell" data-position="bottom"></div>
             </div>
+
+            <button id="yesterday-btn">Yesterday's words</button>
 
             <div class="button-container">
                 <button id="delete-btn">Delete</button>
@@ -138,11 +143,11 @@
                     </div>
                     <div class="stat-box">
                         <div class="stat-number" id="stats-current-streak">0</div>
-                        <div class="stat-label">Current Streak</div>
+                        <div class="stat-label">Day Streak</div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-number" id="stats-max-streak">0</div>
-                        <div class="stat-label">Max Streak</div>
+                        <div class="stat-label">Best Streak</div>
                     </div>
                 </div>
                 <div class="stats-chart">
@@ -152,12 +157,6 @@
             </div>
         </div>
     </div>
-    <script>
-        // Load dictionary words
-        const DICTIONARY_WORDS = `
-            // Dictionary content will be inserted here
-        `;
-    </script>
     <script src="script.js"></script>
 </body>
 
